@@ -97,6 +97,10 @@ interface AttemptOptions {
   requestHeaders?: Record<string, unknown>;
 }
 
+// What "Send test request" asks for unless told otherwise: the smallest
+// current model, so a check costs little.
+const ACCOUNT_TEST_MODEL = "claude-haiku-5-5";
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -474,7 +478,7 @@ export class KiroAccountPool {
       ? requestedModel.startsWith("!")
         ? requestedModel
         : `!${requestedModel}`
-      : "claude-haiku-4-5-20251001";
+      : ACCOUNT_TEST_MODEL;
     const result = await this.callSingle(
       account,
       {

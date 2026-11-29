@@ -169,7 +169,7 @@ test("account management handles quota, usage, tests, and credential display", a
   assert.equal(
     inferenceBodies[1].conversationState.currentMessage.userInputMessage
       .modelId,
-    "claude-haiku-4.5",
+    "claude-haiku-5.5",
   );
 
   const listed = await jsonRequest(`${baseUrl}/api/accounts`);
