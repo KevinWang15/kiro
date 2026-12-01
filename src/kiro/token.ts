@@ -1,7 +1,6 @@
 import {
   type AnthropicMessage,
   type AnthropicTool,
-  type ContentBlock,
   type CountTokensResponse,
   type MessagesRequest,
   type SystemMessage,

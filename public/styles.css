@@ -1676,11 +1676,6 @@ tbody tr:hover {
   stroke-width: 1.7;
   flex: none;
 }
-.time-range-button .chevron {
-  width: 12px;
-  height: 12px;
-  margin-left: 2px;
-}
 .time-range-button span {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2069,12 +2064,6 @@ tbody tr:hover {
 .dropdown {
   position: relative;
   z-index: 7;
-}
-.dropdown-button svg:last-child,
-.measure-picker .button svg:last-child {
-  width: 12px;
-  height: 12px;
-  margin-left: 2px;
 }
 .dropdown-menu {
   position: absolute;
