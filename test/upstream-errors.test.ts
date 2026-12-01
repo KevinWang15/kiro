@@ -4,6 +4,7 @@ import http from "node:http";
 import { AppDatabase } from "../src/db.ts";
 import { config } from "../src/config.ts";
 import { createServerContext } from "../src/server.ts";
+import { isQuotaExhausted } from "../src/accounts/pool.ts";
 import { parseEventPayload } from "../src/kiro/parser.ts";
 import type { MessagesRequest } from "../src/kiro/types.ts";
 import { eventFrame } from "./helpers.ts";
@@ -236,4 +237,17 @@ test("the reported REASONING_EXTRACTION refusal retains its original category in
   assert.deepEqual(body.error.upstream.payload, original);
   assert.doesNotMatch(body.error.message, /THINKING_SIGNATURE_INVALID/);
   assert.equal(env.calls(), 1);
+});
+
+test("a quota 402 is recognised from both Kiro chat APIs", () => {
+  // generateAssistantResponse
+  assert.equal(isQuotaExhausted(402, { reason: "MONTHLY_REQUEST_COUNT", message: "Quota exhausted" }), true);
+  assert.equal(isQuotaExhausted(402, JSON.stringify({ reason: "OVERAGE_REQUEST_LIMIT_EXCEEDED" })), true);
+  // CreateResponse, as the pool sees it: the client error built from Kiro's body.
+  const message =
+    'You have reached the limit. [Kiro source=http; code=kiro:monthly_request_count; api=createResponse; upstream_http=402; details={"error":{"message":"You have reached the limit.","type":"insufficient_quota","param":null,"code":"kiro:monthly_request_count"}}]';
+  assert.equal(isQuotaExhausted(402, { type: "error", error: { type: "api_error", message } }, message), true);
+  // Another 402, or the same words on another status, is not a spent quota.
+  assert.equal(isQuotaExhausted(402, { message: "Payment required" }), false);
+  assert.equal(isQuotaExhausted(429, { reason: "MONTHLY_REQUEST_COUNT" }), false);
 });

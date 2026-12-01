@@ -126,22 +126,9 @@ export function isQuotaExhausted(
         ? JSON.stringify(response)
         : "";
   const body = [responseBody, error].filter(Boolean).join(" ");
-  if (
-    body.includes("MONTHLY_REQUEST_COUNT") ||
-    body.includes("OVERAGE_REQUEST_LIMIT_EXCEEDED") ||
-    /\bAPI key budget exhausted\b/i.test(body)
-  )
-    return true;
-  try {
-    const parsed =
-      typeof response === "object" ? response : JSON.parse(responseBody);
-    return (
-      parsed?.reason === "MONTHLY_REQUEST_COUNT" ||
-      parsed?.error?.reason === "MONTHLY_REQUEST_COUNT"
-    );
-  } catch {
-    return false;
-  }
+  // generateAssistantResponse says reason "MONTHLY_REQUEST_COUNT";
+  // CreateResponse says code "kiro:monthly_request_count".
+  return /MONTHLY_REQUEST_COUNT|OVERAGE_REQUEST_LIMIT_EXCEEDED|\bAPI key budget exhausted\b/i.test(body);
 }
 
 function orderAccountsForRequest(accounts: AccountRecord[]): AccountRecord[] {
@@ -359,6 +346,11 @@ export class KiroAccountPool {
     const stickyKey = `kiro:session:${extractSessionId(userId) || userId}`;
     const excluded = new Set<number>();
     let lastResult: PoolResult | null = null;
+    // A rate limit is the one failure that says an account will serve again
+    // shortly. When every account fails, it is the answer the client gets
+    // (and Claude Code retries a 429 on its own), not whichever came last: a
+    // spent quota on the last account doesn't mean the pool is out.
+    let rateLimited: PoolResult | null = null;
     const session = shortSession(request.metadata?.user_id);
     const requestStarted = Date.now();
     let attempt = 0;
@@ -415,6 +407,7 @@ export class KiroAccountPool {
         return result;
       if (result.success || result.streamed) return result;
       lastResult = result;
+      if (result.statusCode === 429) rateLimited = result;
       if (result.isUnrecoverable) return result;
 
       if (shouldAutoDisableCredential(result)) {
@@ -456,9 +449,10 @@ export class KiroAccountPool {
       routeLog("failover", { session, from: account.id, status: lastResult?.statusCode, remaining: ordered.length - excluded.size });
     }
 
-    routeLog("exhausted", { session, model: request.model, tried: [...excluded], status: lastResult?.statusCode });
+    const reported = rateLimited ?? lastResult;
+    routeLog("exhausted", { session, model: request.model, tried: [...excluded], status: reported?.statusCode });
     return (
-      lastResult || {
+      reported || {
         success: false,
         statusCode: 500,
         error: "No Kiro account in the pool could fulfill the request",

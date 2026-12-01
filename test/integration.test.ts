@@ -63,6 +63,11 @@ async function createHarness(t: test.TestContext) {
           res.end(JSON.stringify({ message: "Due to suspicious activity, Kiro has paused this account. See https://app.kiro.dev/account/usage" }));
           return;
         }
+        if (req.headers.authorization === "Bearer rate-limited") {
+          res.writeHead(429, { "content-type": "application/json" });
+          res.end(JSON.stringify({ reason: "USER_REQUEST_RATE_EXCEEDED", message: "Too many requests, please wait before trying again." }));
+          return;
+        }
         if (req.headers.authorization === "Bearer bad-key") {
           res.writeHead(402, { "content-type": "application/json" });
           res.end(
@@ -414,6 +419,31 @@ test("a session sticks to one account across models; failures fail over", async 
     assert.equal((await send(model, "user_x_account__session_11111111-1111-4111-8111-111111111111")).response.status, 200);
   const used = new Set(inferenceHeaders.map((h) => h.authorization));
   assert.equal(used.size, 1, "one session, one account, regardless of model");
+});
+
+test("a rate-limited account hands the request to the next one", async (t) => {
+  const { baseUrl, inferenceHeaders } = await createHarness(t);
+  const limited = await importAccount(baseUrl, "rate-limited");
+  const good = await importAccount(baseUrl, "good-key");
+  await jsonRequest(`${baseUrl}/api/accounts/${good}`, { method: "PATCH", body: JSON.stringify({ priority: 2 }) });
+  const result = await sendMessage(baseUrl, "claude-sonnet-4-5");
+  assert.equal(result.response.status, 200);
+  assert.deepEqual(inferenceHeaders.map((h) => h.authorization), ["Bearer rate-limited", "Bearer good-key"]);
+  // A rate limit is temporary: the account stays in the pool.
+  const listed = (await jsonRequest(`${baseUrl}/api/accounts`)).body.accounts;
+  assert.equal(listed.find((a: { id: number }) => a.id === limited).autoDisabled, false);
+});
+
+test("when every account fails, a rate limit is reported over the last error", async (t) => {
+  const { baseUrl, inferenceHeaders } = await createHarness(t);
+  await importAccount(baseUrl, "rate-limited");
+  const spent = await importAccount(baseUrl, "bad-key");
+  // The spent account is tried last, so its 402 is the last answer.
+  await jsonRequest(`${baseUrl}/api/accounts/${spent}`, { method: "PATCH", body: JSON.stringify({ priority: 2 }) });
+  const result = await sendMessage(baseUrl, "claude-sonnet-4-5");
+  assert.deepEqual(inferenceHeaders.map((h) => h.authorization), ["Bearer rate-limited", "Bearer bad-key"]);
+  assert.equal(result.response.status, 429);
+  assert.match(JSON.stringify(result.body), /USER_REQUEST_RATE_EXCEEDED|Too many requests/);
 });
 
 test("when every account fails, the client gets the last real Kiro error", async (t) => {
