@@ -192,6 +192,23 @@ for (const stream of [false, true]) {
   });
 }
 
+for (const original of [
+  { reason: "CONTENT_LENGTH_EXCEEDS_THRESHOLD", message: "Input content length exceeds threshold." },
+  { reason: "CONTENT_LENGTH_EXCEEDS_THRESHOLD" },
+  { message: "Input content length exceeds threshold." },
+]) {
+  test(`input length rejection stops after one account for ${JSON.stringify(original)}`, async (t) => {
+    const env = await harness(t, original, 400);
+    env.context.accounts.create({
+      credentials: { authMethod: "api_key", accessToken: "SECOND_TEST_TOKEN" },
+    });
+    const { response, body } = await send(env.baseUrl, true);
+    assert.equal(response.status, 400);
+    assert.deepEqual(body.error.upstream.payload, original);
+    assert.equal(env.calls(), 1);
+  });
+}
+
 test("plain-text HTTP errors preserve diagnostic details beyond the old 300-character cutoff", async (t) => {
   const original = "Provider error: " + "diagnostic context. ".repeat(40) + "ROOT_CAUSE_AT_END";
   const env = await harness(t, original, 400);

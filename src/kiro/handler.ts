@@ -52,6 +52,8 @@ import {
 // ============================================================================
 
 const KIRO_INPUT_TOO_LONG_PATTERNS = [
+  /\bCONTENT_LENGTH_EXCEEDS_THRESHOLD\b/i,
+  /\binput content length exceeds threshold\b/i,
   /\bprompt is too long\b/i,
   /\binput is too long\b/i,
   /\binput too long\b/i,
