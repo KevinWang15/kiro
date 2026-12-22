@@ -25,6 +25,7 @@ import type { MessagesRequest } from "./kiro/types.ts";
 import { parseCredentials, parseStatusInfo } from "./accounts/types.ts";
 import type { KiroCredentials } from "./accounts/types.ts";
 import { LoginFlowService, PORTAL_CALLBACK_PATHS } from "./accounts/login-flows.ts";
+import { renderPrometheusMetrics } from "./prometheus.ts";
 
 export interface ServerContext {
   app: express.Express;
@@ -142,6 +143,10 @@ export function createServerContext(database: AppDatabase): ServerContext {
   app.use(express.json({ limit: "100mb" }));
 
   app.get("/api/health", (_req, res) => res.json({ ok: true }));
+  app.get("/metrics/prometheus", (_req, res) => {
+    res.setHeader("content-type", "text/plain; version=0.0.4; charset=utf-8");
+    res.send(renderPrometheusMetrics(accounts.list()));
+  });
   app.get("/api/accounts", (_req, res) =>
     res.json({ accounts: accounts.summaries() }),
   );

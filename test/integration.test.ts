@@ -163,6 +163,12 @@ test("account management handles quota, usage, tests, and credential display", a
   });
   assert.equal(usage.body.statusInfo.remaining, 90);
   assert.equal(usage.body.statusInfo.subscriptionTitle, "Kiro Pro");
+  const exported = await fetch(`${baseUrl}/metrics/prometheus`);
+  assert.equal(exported.status, 200);
+  assert.match(exported.headers.get("content-type") || "", /^text\/plain; version=0\.0\.4/);
+  const exportedText = await exported.text();
+  assert.match(exportedText, /^kiro_credits_remaining 180$/m);
+  assert.match(exportedText, new RegExp(`kiro_account_credits_remaining\\{account_id="${goodId}"\\} 90`, "m"));
 
   const tested = await jsonRequest(`${baseUrl}/api/accounts/${goodId}/test`, {
     method: "POST",

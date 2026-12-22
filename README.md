@@ -101,6 +101,8 @@ Explicit schemes are honored; there is no protocol auto-detection. Proxy tests t
 
 Open **http://127.0.0.1:48763/metrics** for request, cost, latency and token charts. Choose a quick or custom time range, or drag across the overview chart to select one.
 
+**GET `/metrics/prometheus`** exports Prometheus text metrics for the total remaining credit pool, per-account remaining credits and limits, and the number of accounts with reporting or pending balance data. The pool total is omitted until at least one account has a valid balance reading; pending accounts are never counted as zero.
+
 The **Usage** section draws one chart per measure, all split by the same field:
 
 - **Measures**: cost (total, per token kind, per request), Kiro credits, requests (all, successful, failed, success rate), tokens (total, per kind, cache hit rate), and speed (average latency, time to first token, output tokens per second). Measures that add up are stacked bars; rates and averages are one line per group, computed as summed numerator over summed denominator.
