@@ -15,6 +15,8 @@
 // implemented by @magpie-community/opencode-kiro-auth 0.1.33+.
 
 import { createHash, randomUUID } from "node:crypto";
+import type { UsageLog } from "./usage-log.ts";
+import { responseUsage } from "./provider-usage.ts";
 import { AccountCache } from "./account-cache.ts";
 import { fieldEffort } from "./model-fields.ts";
 import type {
@@ -321,6 +323,8 @@ const nonEmptyString = (value: unknown): string | undefined =>
  * parseCreateResponseSse does the same mapping).
  */
 export class CreateResponseDecoder {
+  constructor(private readonly usageLog?: UsageLog) {}
+
   private buffer = "";
   private readonly decoder = new TextDecoder();
   private readonly calls = new Map<string, FunctionCall>(); // by item id and call id
@@ -479,6 +483,14 @@ export class CreateResponseDecoder {
   private completed(type: string, response: Record<string, unknown>): KiroEvent[] {
     const events: KiroEvent[] = [];
     const usage = record(response.usage);
+    const counters = responseUsage(usage);
+    this.usageLog?.observe(
+      !!usage && ["input_tokens", "output_tokens", "total_tokens"].some(
+        (key) => Object.hasOwn(usage, key),
+      ),
+      !!counters,
+    );
+    if (counters) events.push({ type: "tokenUsage", data: counters });
     const percentage = usage?.["kiro:context_usage_percentage"];
     if (typeof percentage === "number" && Number.isFinite(percentage))
       events.push({ type: "contextUsage", data: { percentage } });

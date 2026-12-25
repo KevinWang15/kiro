@@ -1607,6 +1607,11 @@ function renderHistoryDetails() {
       if (!expanded) return mainRow;
       const details = `<tr class="detail-row"><td colspan="6"><div class="detail-grid">
       ${detailCard("Token usage", [
+        ["Source", ({
+          provider: "Provider counters",
+          context: "Context estimate",
+          local: "Local estimate",
+        })[entry.tokenSource] || "Unrecorded"],
         ["Input", Number(usage.input_tokens || 0).toLocaleString()],
         ["Output", Number(usage.output_tokens || 0).toLocaleString()],
         [

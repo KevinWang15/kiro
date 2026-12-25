@@ -346,6 +346,8 @@ test("an account in the CreateResponse arm is served through /v1/responses", asy
   });
   const body = await json.json();
   assert.equal(json.status, 200);
+  assert.equal(json.headers.get("x-kiro-token-source"), "context");
+  assert.deepEqual(events.find((e) => e.type === "message_delta").usage, body.usage);
   assert.deepEqual(body.content.map((block: { type: string }) => block.type), ["text", "tool_use"]);
   assert.deepEqual(body.content[1].input, { city: "Paris" });
 
@@ -363,8 +365,11 @@ test("an account in the CreateResponse arm is served through /v1/responses", asy
   assert.deepEqual(chats[0].body.tools.map((tool: { name: string }) => tool.name), ["get_weather"]);
 
   // Kiro's credits are billed as on generateAssistantResponse.
-  const logged = env.database.connection.prepare("SELECT statusCode, kiroCredits FROM request_logs ORDER BY id").all();
-  assert.deepEqual(logged.map((row) => ({ ...row })), [{ statusCode: 200, kiroCredits: 0.5 }, { statusCode: 200, kiroCredits: 0.5 }]);
+  const logged = env.database.connection.prepare("SELECT statusCode, kiroCredits, tokenSource FROM request_logs ORDER BY id").all();
+  assert.deepEqual(logged.map((row) => ({ ...row })), [
+    { statusCode: 200, kiroCredits: 0.5, tokenSource: "context" },
+    { statusCode: 200, kiroCredits: 0.5, tokenSource: "context" },
+  ]);
 });
 
 test("accounts outside the arm stay on generateAssistantResponse", async (t) => {

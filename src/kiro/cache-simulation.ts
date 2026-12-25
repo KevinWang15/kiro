@@ -152,11 +152,53 @@ export const CACHE_KEY_PREFIX = "kiro_cache_sim:";
 // Same as Anthropic's default prompt cache lifetime.
 export const STANDARD_CACHE_TTL_MS = 5 * 60 * 1000;
 
+/** Per-attempt estimate. No message text or shared mutable state. */
+export interface CacheSnapshot {
+  readonly fullKey: string;
+  readonly prefixTokens: number;
+}
+
 export class CacheSimulator {
   constructor(
     private readonly store: ICacheStore,
     private readonly ttlMs: number = STANDARD_CACHE_TTL_MS,
   ) {}
+
+  // A prompt received within the TTL remains a hit even if the model
+  // spends longer than the TTL producing the answer.
+  async begin(
+    system: SystemMessage[] | string | undefined,
+    messages: AnthropicMessage[],
+    conversationId?: string,
+  ): Promise<CacheSnapshot> {
+    const keys = computePrefixHashes(system, messages, conversationId).map(
+      (hash) => CACHE_KEY_PREFIX + hash,
+    );
+    const fullKey = keys[messages.length];
+    const candidates = keys.slice(1, messages.length).reverse();
+    try {
+      const found = await this.store.getMany(candidates);
+      for (const key of candidates) {
+        const prefixTokens = found.get(key);
+        if (prefixTokens !== undefined && prefixTokens > 0)
+          return { fullKey, prefixTokens };
+      }
+    } catch (error) {
+      console.warn("[CacheSimulator] Cache lookup failed:", error);
+    }
+    return { fullKey, prefixTokens: 0 };
+  }
+
+  // Retain the previous simulation policy for new writes. Only a complete
+  // metered reply can seed a later request. Failed attempts are discarded.
+  async finish(snapshot: CacheSnapshot, totalContextTokens: number): Promise<void> {
+    if (!(totalContextTokens > 0)) return;
+    try {
+      await this.store.set(snapshot.fullKey, totalContextTokens, this.ttlMs);
+    } catch (error) {
+      console.warn("[CacheSimulator] Failed to store cache hash:", error);
+    }
+  }
 
   async simulate(
     system: SystemMessage[] | string | undefined,
@@ -164,31 +206,8 @@ export class CacheSimulator {
     totalContextTokens: number,
     conversationId?: string,
   ): Promise<number> {
-    const keys = computePrefixHashes(system, messages, conversationId).map(
-      (hash) => CACHE_KEY_PREFIX + hash,
-    );
-    if (totalContextTokens > 0) {
-      const fullKey = keys[messages.length];
-      try {
-        await this.store.set(fullKey, totalContextTokens, this.ttlMs);
-      } catch (error) {
-        console.warn("[CacheSimulator] Failed to store cache hash:", error);
-      }
-    }
-
-    // Prefixes shorter than the request, longest first.
-    const candidates = keys.slice(1, messages.length).reverse();
-    let found: Map<string, number>;
-    try {
-      found = await this.store.getMany(candidates);
-    } catch (error) {
-      console.warn("[CacheSimulator] Cache lookup failed:", error);
-      return 0;
-    }
-    for (const key of candidates) {
-      const storedTokens = found.get(key);
-      if (storedTokens !== undefined && storedTokens > 0) return storedTokens;
-    }
-    return 0;
+    const snapshot = await this.begin(system, messages, conversationId);
+    await this.finish(snapshot, totalContextTokens);
+    return snapshot.prefixTokens;
   }
 }

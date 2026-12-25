@@ -37,6 +37,7 @@ import {
   getKiroServiceBaseUrl,
 } from "../kiro/constants.ts";
 import { extractSessionId } from "../kiro/utils.ts";
+import { tokenSource } from "../kiro/provider-usage.ts";
 import { hasWebSearchTool, handleWebSearchRequest } from "../kiro/websearch.ts";
 import { rewriteAgentLabelRequest } from "../kiro/agent-label.ts";
 import type { KiroRequest, MessagesRequest } from "../kiro/types.ts";
@@ -607,6 +608,7 @@ export class KiroAccountPool {
       if (anthropicBeta) headers["anthropic-beta"] = String(anthropicBeta);
       if (runtimeCredentials.deleteAnthropicBetaHeader)
         delete headers["anthropic-beta"];
+      const usageSnapshot = await this.handler.beginUsage(originalRequest);
       const response = await axios({
         method: "POST",
         url,
@@ -649,6 +651,7 @@ export class KiroAccountPool {
               },
             },
             api,
+            usageSnapshot,
           );
           const poolResult = {
             success: true,
@@ -741,6 +744,7 @@ export class KiroAccountPool {
         originalRequest,
         modifiedRequest,
         api,
+        usageSnapshot,
       );
       if (!success) throw KiroUpstreamError.fromHttp(response.status, transformed.body);
       const responseHeaders = {
@@ -953,6 +957,7 @@ export class KiroAccountPool {
   ): void {
     this.accounts.markUsed(accountId);
     this.usage.record({
+      tokenSource: tokenSource(headers["x-kiro-token-source"]),
       accountId,
       model,
       success: result.success,

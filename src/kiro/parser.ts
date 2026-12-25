@@ -9,6 +9,8 @@
  * - Error recovery
  */
 
+import type { UsageLog } from "./usage-log.ts";
+import { metadataUsage } from "./provider-usage.ts";
 import { type KiroEvent, type ToolUseEvent } from "./types.ts";
 import { upstreamErrorCode, upstreamErrorMessage } from "./errors.ts";
 
@@ -447,6 +449,7 @@ export class EventStreamDecoder {
 export function parseEventPayload(
   payload: Uint8Array,
   headers?: Map<string, unknown>,
+  usageLog?: UsageLog,
 ): KiroEvent | null {
   const text = Buffer.from(payload).toString("utf-8");
 
@@ -506,6 +509,9 @@ export function parseEventPayload(
           upstream,
         };
       }
+      const usage = metadataUsage(data.tokenUsage);
+      usageLog?.observe(Object.hasOwn(data, "tokenUsage"), !!usage);
+      if (usage) return { type: "tokenUsage", data: usage };
     } catch {
       return null;
     }

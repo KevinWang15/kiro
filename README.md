@@ -97,6 +97,53 @@ socks5://127.0.0.1:6153 SOCKS5 proxy
 
 Explicit schemes are honored; there is no protocol auto-detection. Proxy tests time out after two seconds.
 
+## Token accounting
+
+Expand a request in History to see how its usage was measured. The same label
+appears as `tokenSource` in `/api/history` and as `x-kiro-token-source` on
+completed JSON responses. Streaming clients get final counters in the last
+`message_delta`. HTTP response headers have already been sent at that point.
+
+| Source | Meaning |
+|---|---|
+| `provider` | Last valid upstream snapshot. The legacy API can return disjoint counters in `metadataEvent.tokenUsage`. For standard Responses usage, cached input is already part of the total input count. |
+| `context` | The reported context percentage gives a combined total. Local estimates split that total among input, output and simulated cache categories. |
+| `local` | Only local message and output estimates are available. |
+
+The first start adds a nullable `tokenSource` column to existing databases.
+Old entries remain unclassified. The adapter never retroactively changes past
+costs. Claude list-price estimates and Kiro credits are recorded independently.
+A context percentage alone cannot identify the true split or billing details.
+
+The cache simulator looks for a matching prefix just before dispatch.
+A slow answer cannot retroactively expire a hit. Each attempt keeps its
+own snapshot. After a successful reply the simulator saves the measured
+or inferred context for up to five minutes. A prior total at least as large
+as the new context is ignored when estimating the split. These rules
+model a possible cache and do not measure provider cache hits.
+
+### Checking whether the upstream sent counts
+
+Set `KIRO_LOG_TOKEN_USAGE=1` to emit one line beginning with `[kiro-usage]`
+for each successfully analyzed JSON or streaming response. The rest of
+the line is JSON. This log is disabled by default. It includes the API,
+a restricted model label, stream flag, context estimate, credits, final
+counters and estimated USD. It never includes prompt text, reply text,
+reasoning, account or request identifiers, or raw provider payloads.
+
+| `provider` | Interpretation |
+|---|---|
+| `accepted` | At least one valid provider token snapshot. The last valid one supplies the final counts. |
+| `rejected` | A counter field was present but no complete valid snapshot was available. |
+| `absent` | Metadata or a completion event arrived without recognized counter fields. Context percentage or credits alone are insufficient. |
+| `no-event` | No decoded usage-bearing metadata or completion event was observed. |
+
+Check `accepted` and `rejected` for mixed snapshots. The `source` field
+explains which numbers the adapter returned. An `accepted` record reflects
+a recognized provider format, without independent billing verification.
+A non-completing request can have no line at all. Do not infer missing
+provider counters just from the absence of a log entry.
+
 ## Metrics and history
 
 Open **http://127.0.0.1:48763/metrics** for request, cost, latency and token charts. Choose a quick or custom time range, or drag across the overview chart to select one.

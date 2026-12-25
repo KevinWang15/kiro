@@ -223,6 +223,7 @@ export interface KiroFailureDetails {
 }
 
 export type KiroEvent =
+  | { type: "tokenUsage"; data: import("../usage/pricing.ts").UsageTokens }
   | { type: "assistantResponse"; content: string }
   | { type: "toolUse"; data: ToolUseEvent }
   | { type: "reasoning"; text: string; signature?: string; redactedContent?: string }

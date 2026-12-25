@@ -27,6 +27,7 @@ export interface RequestLogEntry {
   cacheCreationCostUsd?: number;
   costUsd?: number;
   kiroCredits?: number;
+  tokenSource?: import("../kiro/provider-usage.ts").TokenSource;
 }
 
 const TOKEN_SUM =
@@ -57,8 +58,8 @@ export class UsageRepository {
       INSERT INTO request_logs(
         accountId, createdAt, createdAtMs, model, success, statusCode, latencyMs, ttftMs,
         inputTokens, outputTokens, cacheReadInputTokens, cacheCreationInputTokens,
-        inputCostUsd, outputCostUsd, cacheReadCostUsd, cacheCreationCostUsd, costUsd, kiroCredits
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        inputCostUsd, outputCostUsd, cacheReadCostUsd, cacheCreationCostUsd, costUsd, kiroCredits, tokenSource
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `,
       )
       .run(
@@ -80,6 +81,7 @@ export class UsageRepository {
         entry.cacheCreationCostUsd ?? 0,
         entry.costUsd ?? 0,
         entry.kiroCredits ?? 0,
+        entry.tokenSource ?? null,
       );
   }
 
@@ -334,6 +336,7 @@ export class UsageRepository {
       },
       timing: { ttft_ms: row.ttftMs, total_time_ms: row.latencyMs },
       kiroCredits: row.kiroCredits,
+      tokenSource: row.tokenSource,
     }));
   }
 

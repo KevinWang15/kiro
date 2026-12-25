@@ -25,6 +25,7 @@ import {
 } from "./token.ts";
 import {
   CacheSimulator,
+  type CacheSnapshot,
   InMemoryCacheStore,
   SystemClock,
 } from "./cache-simulation.ts";
@@ -38,7 +39,9 @@ import { KiroRefusalError, KiroUpstreamError } from "./errors.ts";
 import { getStreamingProfileArn } from "./profile.ts";
 import type { ModelControls } from "./model-fields.ts";
 export { KiroRefusalError, KiroUpstreamError } from "./errors.ts";
-import { calculateClaudeCost } from "../usage/pricing.ts";
+import { UsageLog } from "./usage-log.ts";
+import type { TokenSource } from "./provider-usage.ts";
+import { calculateClaudeCost, type UsageTokens } from "../usage/pricing.ts";
 import { getKiroRuntimeHost } from "./constants.ts";
 import { isExternalIdpAccount } from "../accounts/credential-utils.ts";
 import { createToolNameMap } from "./tool-names.ts";
@@ -132,6 +135,8 @@ interface KiroEventDecoder {
 }
 
 class EventStreamEventDecoder implements KiroEventDecoder {
+  constructor(private readonly usageLog?: UsageLog) {}
+
   private readonly decoder = new EventStreamDecoder();
 
   feed(chunk: Buffer): KiroEvent[] {
@@ -148,7 +153,7 @@ class EventStreamEventDecoder implements KiroEventDecoder {
         }
         return events;
       }
-      const event = parseEventPayload(frame.payload, frame.headers);
+      const event = parseEventPayload(frame.payload, frame.headers, this.usageLog);
       if (event) events.push(event);
     }
   }
@@ -169,10 +174,10 @@ class EventStreamEventDecoder implements KiroEventDecoder {
   }
 }
 
-function createEventDecoder(api: KiroModelApi): KiroEventDecoder {
+function createEventDecoder(api: KiroModelApi, usageLog?: UsageLog): KiroEventDecoder {
   return api === "createResponse"
-    ? new CreateResponseDecoder()
-    : new EventStreamEventDecoder();
+    ? new CreateResponseDecoder(usageLog)
+    : new EventStreamEventDecoder(usageLog);
 }
 
 // Longest the client goes without an SSE event while Kiro is still sending
@@ -506,6 +511,7 @@ export default class KiroApiProviderHandler {
     responseBody: Buffer | string,
     requestBody: MessagesRequest,
     api: KiroModelApi,
+    usageLog?: UsageLog,
   ): KiroEvent[] {
     const toolNames = createToolNameMap(requestBody);
     const body = Buffer.isBuffer(responseBody)
@@ -514,13 +520,13 @@ export default class KiroApiProviderHandler {
     const parsed: KiroEvent[] = [];
 
     if (api === "createResponse") {
-      const decoder = new CreateResponseDecoder();
+      const decoder = new CreateResponseDecoder(usageLog);
       parsed.push(...decoder.feed(body), ...decoder.finish());
     } else {
       const decoder = new EventStreamDecoder();
       decoder.feed(body);
       for (const frame of decoder.decodeAll()) {
-        const event = parseEventPayload(frame.payload, frame.headers);
+        const event = parseEventPayload(frame.payload, frame.headers, usageLog);
         if (event) parsed.push(event);
       }
     }
@@ -533,10 +539,20 @@ export default class KiroApiProviderHandler {
     return events;
   }
 
+  beginUsage(request: MessagesRequest): Promise<CacheSnapshot> {
+    return this.cacheSimulator.begin(
+      request.system,
+      request.messages,
+      getConversationId(request.metadata),
+    );
+  }
+
   private async analyzeEvents(
     events: KiroEvent[],
     requestBody: MessagesRequest,
     modifiedRequestBody: KiroRequest,
+    usageLog?: UsageLog,
+    snapshot?: CacheSnapshot,
   ): Promise<KiroAnalysisResult> {
     let textContent = "";
     let reasoningText = "";
@@ -545,6 +561,7 @@ export default class KiroApiProviderHandler {
     let stopReason = "end_turn";
     let contextTotalTokens: number | null = null;
     let creditConsumption: number | null = null;
+    let counters: UsageTokens | undefined;
     // CreateResponse says the reply finished even if it reports no credits.
     let responseEnded = false;
 
@@ -583,6 +600,10 @@ export default class KiroApiProviderHandler {
           break;
         }
 
+        case "tokenUsage":
+          counters = event.data; // The last complete snapshot wins.
+          break;
+
         case "contextUsage":
           if (event.data.percentage > 0) {
             contextTotalTokens = calculateTotalContextTokens(
@@ -620,14 +641,13 @@ export default class KiroApiProviderHandler {
       stopReason = "tool_use";
     }
 
-    const totalContextTokens = contextTotalTokens ?? 0;
-    const conversationId = getConversationId(requestBody.metadata);
-    const prevTotalContextTokens = await this.cacheSimulator.simulate(
-      requestBody.system,
-      requestBody.messages,
-      totalContextTokens,
-      conversationId,
-    );
+    const totalContextTokens = counters
+      ? counters.input_tokens + counters.output_tokens +
+        counters.cache_read_input_tokens + counters.cache_creation_input_tokens
+      : contextTotalTokens ?? 0;
+    const basis = snapshot ?? await this.beginUsage(requestBody);
+    const prevTotalContextTokens = basis.prefixTokens;
+    await this.cacheSimulator.finish(basis, totalContextTokens);
 
     let cacheCreationInputTokens: number;
     let cacheReadInputTokens: number;
@@ -635,11 +655,12 @@ export default class KiroApiProviderHandler {
     let outputTokens: number;
 
     const N = requestBody.messages.length;
-    const sysEst = estimateInputTokens(
-      requestBody.system,
-      [],
-      requestBody.tools,
-    );
+    // The public count_tokens API floors an empty input at one. Using that
+    // floor for a nonexistent prefix invents cache writes on single turns.
+    const hasPrefix = requestBody.system?.length || requestBody.tools?.length;
+    const sysEst = hasPrefix
+      ? estimateInputTokens(requestBody.system, [], requestBody.tools)
+      : 0;
     const newMsgEst = estimateInputTokens(
       undefined,
       [requestBody.messages[N - 1]],
@@ -671,17 +692,27 @@ export default class KiroApiProviderHandler {
     );
     const outEst = outputTextEst + outputToolEst;
 
-    if (totalContextTokens > 0) {
-      const prevTotal = prevTotalContextTokens;
-      const delta = Math.max(0, totalContextTokens - prevTotal);
+    let source: TokenSource;
+    if (counters) {
+      source = "provider";
+      inputTokens = counters.input_tokens;
+      outputTokens = counters.output_tokens;
+      cacheReadInputTokens = counters.cache_read_input_tokens;
+      cacheCreationInputTokens = counters.cache_creation_input_tokens;
+    } else if (totalContextTokens > 0) {
+      source = "context";
+      // Discard a stale prefix when the upstream context has shrunk.
+      const prevTotal =
+        prevTotalContextTokens < totalContextTokens ? prevTotalContextTokens : 0;
+      const delta = totalContextTokens - prevTotal;
 
       if (prevTotal === 0) {
-        outputTokens = outEst;
-        const remainingInput = Math.max(0, delta - outputTokens);
+        outputTokens = Math.min(outEst, delta - 1);
+        const remainingInput = delta - outputTokens;
 
         const inputSideEst = sysEst + histEst + prevTurnEst + newMsgEst;
         if (inputSideEst > 0) {
-          inputTokens = Math.round((remainingInput * newMsgEst) / inputSideEst);
+          inputTokens = Math.max(1, Math.round((remainingInput * newMsgEst) / inputSideEst));
           cacheCreationInputTokens = Math.max(0, remainingInput - inputTokens);
         } else {
           cacheCreationInputTokens = remainingInput;
@@ -691,7 +722,7 @@ export default class KiroApiProviderHandler {
       } else {
         const newTotalEst = newMsgEst + outEst;
         if (newTotalEst > 0) {
-          outputTokens = Math.round((delta * outEst) / newTotalEst);
+          outputTokens = Math.min(delta - 1, Math.round((delta * outEst) / newTotalEst));
           inputTokens = Math.max(0, delta - outputTokens);
         } else {
           outputTokens = 0;
@@ -716,6 +747,7 @@ export default class KiroApiProviderHandler {
         }
       }
     } else {
+      source = "local";
       outputTokens = outEst;
       inputTokens = newMsgEst;
 
@@ -728,16 +760,24 @@ export default class KiroApiProviderHandler {
       }
     }
 
-    inputTokens = Math.max(1, inputTokens);
-
-    const costBreakdown = calculateClaudeCost(requestBody.model, {
+    const tokens: UsageTokens = {
       input_tokens: inputTokens,
       output_tokens: outputTokens,
       cache_read_input_tokens: cacheReadInputTokens,
       cache_creation_input_tokens: cacheCreationInputTokens,
-    });
+    };
+    const costBreakdown = calculateClaudeCost(requestBody.model, tokens);
+    usageLog?.finish(
+      modifiedRequestBody.conversationState.currentMessage.userInputMessage.modelId,
+      source,
+      contextTotalTokens,
+      creditConsumption,
+      tokens,
+      costBreakdown.total_cost_usd,
+    );
 
     const costHeaders: Record<string, string> = {
+      "x-kiro-token-source": source,
       "x-cost-usd": String(costBreakdown.total_cost_usd),
       "x-cost-input-usd": String(costBreakdown.input_cost_usd),
       "x-cost-output-usd": String(costBreakdown.output_cost_usd),
@@ -874,9 +914,12 @@ export default class KiroApiProviderHandler {
     modifiedRequestBody: KiroRequest,
     sink: KiroStreamSink,
     api: KiroModelApi = "generateAssistantResponse",
+    snapshot?: CacheSnapshot,
   ): Promise<KiroStreamResult> {
     const toolNames = createToolNameMap(requestBody);
-    const decoder = createEventDecoder(api);
+    snapshot ??= await this.beginUsage(requestBody);
+    const usageLog = UsageLog.start(api, true);
+    const decoder = createEventDecoder(api, usageLog);
     const estimatedInputTokens = estimateInputTokens(
       requestBody.system,
       requestBody.messages,
@@ -933,6 +976,8 @@ export default class KiroApiProviderHandler {
       events,
       requestBody,
       modifiedRequestBody,
+      usageLog,
+      snapshot,
     );
 
     const finalEvents = ctx.generateFinalEvents();
@@ -954,8 +999,8 @@ export default class KiroApiProviderHandler {
   /**
    * Transform Kiro responses to Anthropic JSON or SSE.
    *
-   * Input token count is derived from contextUsagePercentage and the
-   * upstream model's context window, with estimation as a fallback.
+   * Prefer complete provider usage. Otherwise estimate from the context
+   * percentage or, if unavailable, from the local request and response.
    */
   async transformResponseBody(
     statusCode: number,
@@ -963,6 +1008,7 @@ export default class KiroApiProviderHandler {
     requestBody: MessagesRequest,
     modifiedRequestBody: KiroRequest,
     api: KiroModelApi = "generateAssistantResponse",
+    snapshot?: CacheSnapshot,
   ): Promise<{ body: unknown; headers?: Record<string, string> }> {
     if (statusCode != 200) {
       // Preserve the original provider body for the pool's error diagnostics.
@@ -981,11 +1027,14 @@ export default class KiroApiProviderHandler {
       return { body: parsedBody };
     }
 
-    const events = this.decodeEvents(responseBody, requestBody, api);
+    const usageLog = UsageLog.start(api, false);
+    const events = this.decodeEvents(responseBody, requestBody, api, usageLog);
     const analysis = await this.analyzeEvents(
       events,
       requestBody,
       modifiedRequestBody,
+      usageLog,
+      snapshot,
     );
 
     // Streaming requests never come through here: the pool streams them live

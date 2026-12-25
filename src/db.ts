@@ -62,7 +62,8 @@ export class AppDatabase {
         cacheReadCostUsd REAL NOT NULL DEFAULT 0,
         cacheCreationCostUsd REAL NOT NULL DEFAULT 0,
         costUsd REAL NOT NULL DEFAULT 0,
-        kiroCredits REAL NOT NULL DEFAULT 0
+        kiroCredits REAL NOT NULL DEFAULT 0,
+        tokenSource TEXT
       );
 
       CREATE TABLE IF NOT EXISTS cache_entries (
@@ -89,6 +90,10 @@ export class AppDatabase {
       CREATE INDEX IF NOT EXISTS idx_cache_expiry ON cache_entries(expiresAtMs);
       CREATE INDEX IF NOT EXISTS idx_sticky_expiry ON sticky_routes(expiresAtMs);
     `);
+    // Keep historical rows unclassified. No recalculation of old costs.
+    if (!this.connection.prepare("SELECT 1 FROM pragma_table_info('request_logs') WHERE name = 'tokenSource'").get()) {
+      this.connection.exec("ALTER TABLE request_logs ADD COLUMN tokenSource TEXT");
+    }
   }
 
   close(): void {

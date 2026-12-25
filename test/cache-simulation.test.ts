@@ -224,3 +224,29 @@ test("the SQLite store gives the same answers as the reference model", async () 
     database.close();
   }
 });
+
+test("a prefix hit is fixed at dispatch even when the generation exceeds five minutes", async () => {
+  const { sim, clock } = simulator();
+  await sim.simulate("sys", turns(4), 7554, "thread");
+  clock.advance(100);
+  const first = await sim.begin("sys", turns(6), "thread");
+  clock.advance(301533);
+  const late = await sim.begin("sys", turns(6), "thread");
+  assert.equal(first.prefixTokens, 7554);
+  assert.equal(late.prefixTokens, 0);
+  await sim.finish(first, 40561);
+  assert.equal((await sim.begin("sys", turns(8), "thread")).prefixTokens, 40561);
+  assert.equal(late.prefixTokens, 0);
+});
+
+test("an abandoned lookup never seeds a later attempt", async () => {
+  const { sim } = simulator();
+  const failed = await sim.begin("sys", turns(3), "a");
+  assert.equal((await sim.begin("sys", turns(5), "a")).prefixTokens, 0);
+  await sim.finish(failed, 0);
+  assert.equal((await sim.begin("sys", turns(5), "a")).prefixTokens, 0);
+  const ok = await sim.begin("sys", turns(3), "b");
+  await sim.finish(ok, 400);
+  assert.equal((await sim.begin("sys", turns(5), "a")).prefixTokens, 0);
+  assert.equal((await sim.begin("sys", turns(5), "b")).prefixTokens, 400);
+});
