@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { type AddressInfo } from "node:net";
+import axios from "axios";
 import { AppDatabase } from "../src/db.ts";
 import { createServerContext } from "../src/server.ts";
 import { config } from "../src/config.ts";
@@ -369,6 +370,75 @@ test("bulk-imported Enterprise accounts get their CodeWhisperer profile", async 
   assert.equal(enterprise.runtimeRegion, "eu-central-1");
   assert.ok(!builder.profileArn, "Builder ID keeps the placeholder profile");
   assert.equal(calls.filter((c) => c.path === "/codewhisperer/ListAvailableProfiles").length, 1);
+});
+
+test("one saved proxy covers the whole import, including OAuth exchange and credit checks", async (t) => {
+  const { api, context } = await createHarness(t);
+  const proxy = context.proxies.create({ name: "Chosen", type: "SOCKS5", url: "socks5://127.0.0.1:6153" });
+  context.proxies.create({ name: "Other", url: "127.0.0.1:6152" });
+  const findWorking = t.mock.method(context.proxies, "findWorking", async () => []);
+  const routes: unknown[] = [];
+  const interceptor = axios.interceptors.request.use((config) => {
+    routes.push([new URL(config.url!).pathname, config.httpsAgent?.proxy?.port, config.proxy]);
+    return config;
+  });
+  t.after(() => axios.interceptors.request.eject(interceptor));
+  const imported = await api("/api/accounts/import", {
+    method: "POST",
+    body: JSON.stringify({
+      proxyMode: "fixed", proxyId: proxy.id,
+      text: JSON.stringify([
+        { refreshToken: "test-refresh", clientId: "c", clientSecret: "s", provider: "Enterprise", profileArn: "arn:aws:codewhisperer:us-east-1:123456789012:profile/TEST" },
+        { accessToken: "ksk_bulk_test", authMethod: "api_key" },
+      ]),
+    }),
+  });
+  assert.equal(imported.status, 200);
+  assert.equal(imported.body.created, 2);
+  assert.equal(imported.body.proxyCount, 1);
+  assert.equal(findWorking.mock.callCount(), 0);
+  for (const id of imported.body.accountIds) assert.equal(context.accounts.get(id)?.proxyId, proxy.id);
+  assert.deepEqual(routes, [
+    ["/oidc/token", 6153, false],
+    ["/getUsageLimits", 6153, false],
+    ["/getUsageLimits", 6153, false],
+  ]);
+});
+
+test("bulk import rejects an invalid or deleted fixed proxy before processing credentials", async (t) => {
+  const { api, context, calls } = await createHarness(t);
+  const deleted = context.proxies.create({ name: "Gone", url: "127.0.0.1:6152" });
+  context.proxies.delete(deleted.id);
+  const broken = context.proxies.create({ name: "Broken", url: "http://[invalid" });
+  const convert = t.mock.method(context.tokens, "convertCredential");
+  for (const proxyId of [undefined, null, 0, -1, 1.5, true, "bad", deleted.id, broken.id]) {
+    const result = await api("/api/accounts/import", {
+      method: "POST",
+      body: JSON.stringify({ text: "ksk_test_import", proxyMode: "fixed", proxyId }),
+    });
+    assert.equal(result.status, 400);
+    assert.match(result.body.error, /proxy/i);
+  }
+  assert.equal(convert.mock.callCount(), 0);
+  assert.deepEqual(context.accounts.list(), []);
+  assert.deepEqual(calls, []);
+});
+
+test("raw key imports still support direct and random working proxies", async (t) => {
+  const { api, context } = await createHarness(t);
+  const proxy = context.proxies.create({ name: "Working", url: "127.0.0.1:6152" });
+  const findWorking = t.mock.method(context.proxies, "findWorking", async () => [proxy]);
+  for (const proxyMode of ["none", "random_working"]) {
+    const result = await api("/api/accounts/import", {
+      method: "POST",
+      body: JSON.stringify({ text: "ksk_test_" + proxyMode, proxyMode }),
+    });
+    assert.equal(result.status, 200);
+    assert.equal(result.body.created, 1);
+    const id = result.body.accountIds[0];
+    assert.equal(context.accounts.get(id)?.proxyId, proxyMode === "none" ? null : proxy.id);
+  }
+  assert.equal(findWorking.mock.callCount(), 1);
 });
 
 test("bulk import preview summarizes each entry without exposing tokens", async (t) => {

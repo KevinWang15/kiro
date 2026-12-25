@@ -1,11 +1,12 @@
 import { toKiroCanonicalJson } from "./credentials.ts";
 import { getKiroRuntimeRegion } from "../kiro/constants.ts";
+import { buildAgentFromProxy } from "../proxy.ts";
 import type { AccountRepository } from "./repository.ts";
 import type { ProxyRepository } from "./proxies.ts";
 import type { TokenManager } from "./token-manager.ts";
 import type { KiroCredentials, ProxyRecord } from "./types.ts";
 
-export type KiroBulkProxyMode = "none" | "random_working";
+export type KiroBulkProxyMode = "none" | "random_working" | "fixed";
 
 export interface KiroBulkImportResult {
   created: number;
@@ -78,6 +79,7 @@ export class AccountImportService {
   async import(
     rawAccounts: unknown[],
     proxyMode: KiroBulkProxyMode = "none",
+    proxyId?: number,
   ): Promise<KiroBulkImportResult> {
     if (!Array.isArray(rawAccounts) || rawAccounts.length === 0) {
       throw new Error("accounts must be a non-empty array");
@@ -87,23 +89,30 @@ export class AccountImportService {
         `at most ${MAX_BULK_ACCOUNTS} accounts may be imported at once`,
       );
     }
-    if (proxyMode !== "none" && proxyMode !== "random_working")
-      throw new Error("Unsupported proxy mode");
-
+    let fixedProxy: ProxyRecord | null = null;
     let workingProxies: ProxyRecord[] = [];
-    if (proxyMode === "random_working") {
+    if (proxyMode === "fixed") {
+      if (!Number.isSafeInteger(proxyId) || proxyId <= 0)
+        throw new Error("Select a saved proxy");
+      fixedProxy = this.proxies.get(proxyId);
+      if (!fixedProxy) throw new Error("Selected proxy no longer exists");
+      if (!buildAgentFromProxy(fixedProxy))
+        throw new Error("Selected proxy has an invalid configuration");
+    } else if (proxyMode === "random_working") {
       workingProxies = await this.proxies.findWorking();
       if (!workingProxies.length)
         throw new Error(
           "No working proxies remain after testing all configured proxies",
         );
+    } else if (proxyMode !== "none") {
+      throw new Error("Unsupported proxy mode");
     }
 
     const result: KiroBulkImportResult = {
       created: 0,
       skipped: 0,
       failed: [],
-      proxyCount: workingProxies.length,
+      proxyCount: fixedProxy ? 1 : workingProxies.length,
       accountIds: [],
     };
     for (let index = 0; index < rawAccounts.length; index += 1) {
@@ -113,7 +122,7 @@ export class AccountImportService {
         ) as KiroCredentials;
         if (!credential.accessToken && !credential.refreshToken)
           throw new Error("missing accessToken or refreshToken");
-        const proxy = workingProxies.length ? randomItem(workingProxies) : null;
+        const proxy = fixedProxy ?? (workingProxies.length ? randomItem(workingProxies) : null);
         const resolved = await this.tokens.convertCredential(credential, proxy);
         if (this.accounts.hasDuplicate(resolved)) {
           result.skipped += 1;

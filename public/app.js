@@ -375,6 +375,7 @@ function openImport() {
   $("#parse-error").textContent = "";
   $("#import-result").classList.add("hidden");
   $("#import-progress").classList.add("hidden");
+  loadProxies();
   openDialog("#import-dialog");
 }
 // Detected accounts: one compact row per entry; hover (or focus) a row to
@@ -456,17 +457,26 @@ async function parseImport() {
 async function submitImport() {
   const text = $("#import-text").value;
   if (!text.trim()) return toast("Paste credentials first", true);
+  const selection = $("#import-proxy-mode").selectedOptions[0];
+  if (!selection) return toast("Choose a proxy assignment", true);
+  const assignment = selection.value === "none" || selection.value === "random_working"
+    ? { proxyMode: selection.value }
+    : { proxyMode: "fixed", proxyId: Number(selection.value) };
   const button = $("#submit-import");
   setBusy(button, true);
+  $("#parse-error").textContent = "";
   $("#import-progress").classList.remove("hidden");
   $("#import-result").classList.add("hidden");
   try {
     const result = await api("/api/accounts/import", {
       method: "POST",
-      body: JSON.stringify({ text, proxyMode: $("#import-proxy-mode").value }),
+      body: JSON.stringify({ text, ...assignment }),
     });
     const output = $("#import-result");
-    output.textContent = `Created: ${result.created}\nSkipped duplicates: ${result.skipped}\nWorking proxies: ${result.proxyCount}${result.failed.length ? `\nFailures:\n${result.failed.map((f) => `#${f.index + 1}: ${f.error}`).join("\n")}` : ""}`;
+    const proxySummary = assignment.proxyMode === "random_working"
+      ? `Working proxies: ${result.proxyCount}`
+      : `Proxy: ${selection.textContent}`;
+    output.textContent = `Created: ${result.created}\nSkipped duplicates: ${result.skipped}\n${proxySummary}${result.failed.length ? `\nFailures:\n${result.failed.map((f) => `#${f.index + 1}: ${f.error}`).join("\n")}` : ""}`;
     output.classList.remove("hidden");
     await loadAccounts();
     if (!result.failed.length)
@@ -944,6 +954,13 @@ function renderProxies() {
 }
 function renderProxyOptions() {
   for (const select of $$("[data-proxy-select]")) renderProxySelect(select);
+  const select = $("#import-proxy-mode");
+  const current = select.value;
+  const group = $("#import-saved-proxies");
+  group.replaceChildren(...state.proxies.map((p) => new Option(`#${p.id} · ${p.name}`, String(p.id))));
+  group.hidden = !state.proxies.length;
+  // If a selected proxy was deleted, require another choice instead of going direct.
+  select.value = current;
 }
 function renderProxySelect(select) {
   const current = select.value;

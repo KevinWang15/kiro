@@ -15,7 +15,7 @@ export function normalizeProxyUrl(binding?: ProxyBinding): string | undefined {
   if (!rawUrl) return undefined;
   const isSocks =
     binding.type?.toUpperCase() === "SOCKS5" || rawUrl.startsWith("socks5://");
-  const withScheme = /^[a-zA-Z]+:\/\//.test(rawUrl)
+  const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rawUrl)
     ? rawUrl
     : `${isSocks ? "socks5" : "http"}://${rawUrl.replace(/^\/+/, "")}`;
   try {

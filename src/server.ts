@@ -194,15 +194,21 @@ export function createServerContext(database: AppDatabase): ServerContext {
   });
 
   const importHandler = asyncRoute(async (req, res) => {
-    const rawAccounts =
-      req.body?.accounts ||
-      parseCredentialInput(String(req.body?.text || "")).map(
-        (option) => option.canonical,
+    let result;
+    try {
+      const rawAccounts =
+        req.body?.accounts ||
+        parseCredentialInput(String(req.body?.text || "")).map(
+          (option) => option.canonical,
+        );
+      result = await importer.import(
+        rawAccounts,
+        req.body?.proxyMode ?? "none",
+        req.body?.proxyId,
       );
-    const result = await importer.import(
-      rawAccounts,
-      req.body?.proxyMode || "none",
-    );
+    } catch (error) {
+      return void res.status(400).json({ error: (error as Error).message });
+    }
     // Fetch credits now so the table shows them right away; anything slower
     // than the cap keeps going in the background and the UI polls for it.
     await usageService.refreshNow(result.accountIds);

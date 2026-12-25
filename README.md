@@ -90,6 +90,8 @@ refusal in Kiro's response stream; it is distinct from an upstream HTTP 403.
 
 The admin page supports bulk imports, token refresh, credit balances, account tests, editing, and pooling with failover. OAuth tokens refresh automatically in the background, and usage is checked periodically.
 
+In **Bulk import**, choose a saved proxy under **Proxy assignment** to use it for token exchange and every new account in the batch. **No proxy** and **Random working proxy** remain available. The import API accepts `"proxyMode": "fixed"` with a numeric `proxyId`.
+
 Inference and MCP requests preserve a non-empty configured `profileArn` (or
 `profile_arn`). Otherwise, Builder ID and legacy OAuth accounts use the Builder
 ID profile default, and GitHub, Google, or `social` accounts use the social
