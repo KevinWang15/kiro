@@ -26,6 +26,35 @@ export function adaptiveEffort(req: MessagesRequest): string {
     (mapModel(req.model) === "claude-opus-5.5" ? "medium" : DEFAULT_EFFORT);
 }
 
+const PER_MESSAGE_BETA = "mid-conversation-output-config-2026-07-01";
+const OPUS_LEVELS = new Set(["low", "medium", "high", "xhigh", "max"]);
+
+// Kiro has one reasoning field for this generation. Resolve the active level
+// before folding system entries, which discards empty effort-only messages.
+// https://platform.claude.com/docs/en/build-with-claude/effort-per-message
+export function applyTurnEffort(req: MessagesRequest, beta?: string): MessagesRequest {
+  if (!beta?.split(",").some((name) => name.trim() === PER_MESSAGE_BETA) ||
+      mapModel(req.model) !== "claude-opus-5.5" ||
+      (req.thinking && req.thinking.type !== "adaptive")) return req;
+
+  // Only a user turn with fresh input starts a new level. An effort message
+  // immediately after that user input also applies to the current turn.
+  const lastInput = req.messages.findLastIndex((message) =>
+    message?.role === "user" && (typeof message.content === "string"
+      ? message.content.length > 0
+      : Array.isArray(message.content) && message.content.some((b) => b?.type !== "tool_result")));
+  if (lastInput < 0) return req;
+  for (let i = Math.min(lastInput + 1, req.messages.length - 1); i >= 0; i--) {
+    const message = req.messages[i];
+    if (message?.role !== "system") continue;
+    const level = message.output_config?.effort;
+    if (!level) continue;
+    if (!OPUS_LEVELS.has(level)) return req;
+    return { ...req, output_config: { ...req.output_config, effort: level } };
+  }
+  return req;
+}
+
 export const MODEL_LIST_TTL_MS = 15 * 60_000;
 export const MODEL_LIST_RETRY_MS = 60_000;
 export const MODEL_LIST_TIMEOUT_MS = 5_000;

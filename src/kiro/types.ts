@@ -9,6 +9,8 @@
 // ============================================================================
 
 export interface AnthropicMessage {
+  /** Mid-conversation output config is valid on system entries. */
+  output_config?: OutputConfig;
   role: string;
   content: string | ContentBlock[];
 }

@@ -54,6 +54,14 @@ Opus 5.5 uses the [Messages API default](https://platform.claude.com/docs/en/bui
 of `medium`. Other models keep the adapter's `high` fallback. Explicit levels
 take precedence.
 
+On Opus 5.5, clients can opt into
+[per-message effort changes](https://platform.claude.com/docs/en/build-with-claude/effort-per-message)
+by adding `mid-conversation-output-config-2026-07-01` to `anthropic-beta`.
+The adapter reads `output_config.effort` from system messages and sends one
+level to Kiro for the current generation. Changes take effect with fresh
+user input and persist until changed again. Tool results alone do not
+activate a pending change. Kiro may cache the prompt differently.
+
 The converter uses a thinking tag for unsupported adaptive effort levels,
 explicit thinking budgets, or an unreadable model list. The effort sent as a
 field appears as `effort` in `[route]` result logs.

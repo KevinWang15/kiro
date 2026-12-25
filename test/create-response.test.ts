@@ -456,3 +456,34 @@ test("without a readable model list the request goes out as before", async (t) =
   assert.deepEqual(chat.body.input, [{ role: "user", content: `${TAG}\n\nThink it through.` }]);
   assert.deepEqual(warnings, ["[kiro] model list for account 1 unavailable: ListAvailableModels returned HTTP 500"]);
 });
+
+for (const route of ["create_response", "generate"]) {
+  test(`Opus 5.5 turn effort is applied before converting on ${route}`, async (t) => {
+    const env = await harness(t, route === "generate" ? undefined : route,
+      sse({ type: "response.output_text.delta", delta: "Done." }, completed()), kiroModelList);
+    const request = {
+      model: "claude-opus-5-5",
+      thinking: { type: "adaptive" },
+      output_config: { effort: "medium" },
+      messages: [
+        { role: "user", content: "A" },
+        { role: "assistant", content: "B" },
+        { role: "system", content: [], output_config: { effort: "xhigh" } },
+        { role: "user", content: "C" },
+      ],
+    };
+    for (const beta of ["", "mid-conversation-output-config-2026-07-01"]) {
+      const result = await fetch(`${env.baseUrl}/v1/messages`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "anthropic-beta": beta },
+        body: JSON.stringify(request),
+      });
+      assert.equal(result.status, 200);
+      await result.text();
+    }
+    const posts = env.requests.filter((r) => r.method === "POST");
+    assert.deepEqual(posts.map(({ body }) => route === "generate"
+      ? body.additionalModelRequestFields.output_config.effort
+      : body.reasoning.effort), ["medium", "xhigh"]);
+  });
+}

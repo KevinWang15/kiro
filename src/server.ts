@@ -21,6 +21,7 @@ import {
 import { MEASURES, measureById, measureSchema } from "./usage/measures.ts";
 import { parseCredentialInput } from "./accounts/credential-input.ts";
 import { handleCountTokensRequest } from "./kiro/token.ts";
+import { applyTurnEffort } from "./kiro/model-fields.ts";
 import type { MessagesRequest } from "./kiro/types.ts";
 import { parseCredentials, parseStatusInfo } from "./accounts/types.ts";
 import type { KiroCredentials } from "./accounts/types.ts";
@@ -439,7 +440,8 @@ export function createServerContext(database: AppDatabase): ServerContext {
       res.on("close", () => {
         if (!res.writableEnded) abort.abort();
       });
-      const result = await pool.call(body, {
+      const current = applyTurnEffort(body, req.get("anthropic-beta"));
+      const result = await pool.call(current, {
         abortSignal: abort.signal,
         requestHeaders: req.headers,
         sink: {

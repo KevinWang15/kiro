@@ -4,6 +4,7 @@ import { convertRequest } from "../src/kiro/converter.ts";
 import { toCreateResponseRequest } from "../src/kiro/create-response.ts";
 import {
   addModels,
+  applyTurnEffort,
   fieldEffort,
   modelRequestFields,
   type ModelCatalog,
@@ -130,7 +131,10 @@ test("CreateResponse carries the fields as one reasoning object", () => {
   assert.equal(Object.hasOwn(converted({}), "reasoning"), false);
 });
 
+const perTurn = "a-beta, mid-conversation-output-config-2026-07-01";
 const opus = "claude-opus-5-5";
+const systemLevel = (effort: string) =>
+  ({ role: "system", content: [], output_config: { effort } });
 
 test("Opus 5.5 defaults to medium on both transports and in the tag fallback", () => {
   for (const model of [opus, "claude-opus-5.5", "claude-opus-5-5-20260922"]) {
@@ -155,4 +159,45 @@ test("Opus 5.5 preserves all explicit levels, explicit budgets and absent thinki
   assert.equal(firstTurn(request(opus)).fields, undefined);
   assert.equal(firstTurn(request(opus, { thinking: { type: "enabled", budget_tokens: 1234 } })).fields, undefined);
   assert.match(firstTurn(request("claude-opus-5", { thinking: adaptive })).text, /<thinking_effort>high</);
+});
+
+test("per-message overrides follow the last applicable system level and leave history untouched", () => {
+  const req = request(opus, { thinking: adaptive, output_config: { effort: "medium" } });
+  req.messages.push({ role: "assistant", content: "A" }, systemLevel("max"),
+    { role: "user", content: "Next" });
+  const original = structuredClone(req);
+  const active = applyTurnEffort(req, perTurn);
+  assert.deepEqual(req, original);
+  const body = toCreateResponseRequest(convertRequest(active, { modelControls: controls }));
+  assert.deepEqual(body.reasoning, { type: "adaptive", effort: "max" });
+  req.messages.push(systemLevel("low"));
+  assert.equal(applyTurnEffort(req, perTurn).output_config?.effort, "low");
+  req.messages.push({ role: "assistant", content: "B" }, { role: "user", content: "More" });
+  assert.equal(applyTurnEffort(req, perTurn).output_config?.effort, "low");
+});
+
+test("tool results alone do not start a pending effort change", () => {
+  const req = request(opus, { thinking: adaptive });
+  req.messages.push(systemLevel("xhigh"), { role: "assistant", content: "A" },
+    systemLevel("low"), { role: "user", content: [{ type: "tool_result", content: "done" }] });
+  assert.equal(applyTurnEffort(req, perTurn).output_config?.effort, "xhigh");
+  req.messages.push({ role: "assistant", content: "B" }, { role: "user", content: [{ type: "text", text: "Continue" }] });
+  assert.equal(applyTurnEffort(req, perTurn).output_config?.effort, "low");
+});
+
+test("only opted-in structured Opus 5.5 system messages can override effort", () => {
+  const req = request(opus, { output_config: { effort: "high" } });
+  req.messages.push(systemLevel("max"));
+  assert.equal(applyTurnEffort(req).output_config?.effort, "high");
+  assert.equal(applyTurnEffort(req, perTurn + "-extra").output_config?.effort, "high");
+  assert.equal(applyTurnEffort({ ...req, model: "claude-opus-5" }, perTurn).output_config?.effort, "high");
+  assert.equal(applyTurnEffort(req, perTurn).output_config?.effort, "max");
+  for (const type of ["disabled", "enabled"]) {
+    const fixed = { ...req, thinking: { type, budget_tokens: 1234 } };
+    assert.equal(applyTurnEffort(fixed, perTurn), fixed);
+  }
+  req.messages[1] = systemLevel("invalid");
+  assert.equal(applyTurnEffort(req, perTurn).output_config?.effort, "high");
+  req.messages[1] = { ...systemLevel("max"), role: "user" };
+  assert.equal(applyTurnEffort(req, perTurn).output_config?.effort, "high");
 });
