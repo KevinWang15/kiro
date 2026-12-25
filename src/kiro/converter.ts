@@ -30,7 +30,7 @@ import {
   MAX_BUDGET_TOKENS,
   DEFAULT_EFFORT,
 } from "./types.ts";
-import { fieldEffort, modelRequestFields, type ModelControls } from "./model-fields.ts";
+import { adaptiveEffort, fieldEffort, modelRequestFields, type ModelControls } from "./model-fields.ts";
 import {
   mapModel,
   getThinkingType,
@@ -725,7 +725,7 @@ function generateThinkingPrefix(
   if (thinking.type === "adaptive") {
     // Kiro took the mode and the effort as fields: nothing is left to say.
     if (fields?.thinking && fieldEffort(fields)) return null;
-    const effort = req.output_config?.effort || DEFAULT_EFFORT;
+    const effort = adaptiveEffort(req);
     return `<thinking_mode>adaptive</thinking_mode><thinking_effort>${effort}</thinking_effort>`;
   }
 

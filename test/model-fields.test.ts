@@ -129,3 +129,30 @@ test("CreateResponse carries the fields as one reasoning object", () => {
   );
   assert.equal(Object.hasOwn(converted({}), "reasoning"), false);
 });
+
+const opus = "claude-opus-5-5";
+
+test("Opus 5.5 defaults to medium on both transports and in the tag fallback", () => {
+  for (const model of [opus, "claude-opus-5.5", "claude-opus-5-5-20260922"]) {
+    const req = request(model, { thinking: adaptive });
+    assert.deepEqual(firstTurn(req), {
+      fields: { thinking: { type: "adaptive" }, output_config: { effort: "medium" } },
+      text: "Be brief.\n\nHi",
+    });
+    const wire = toCreateResponseRequest(convertRequest(req, { modelControls: controls }));
+    assert.deepEqual(wire.reasoning, { type: "adaptive", effort: "medium" });
+    assert.match(firstTurn(req, false).text, /<thinking_effort>medium<\/thinking_effort>/);
+    assert.equal(req.output_config, undefined);
+  }
+});
+
+test("Opus 5.5 preserves all explicit levels, explicit budgets and absent thinking", () => {
+  for (const effort of ["low", "medium", "high", "xhigh", "max"]) {
+    const req = request(opus, { thinking: adaptive, output_config: { effort } });
+    assert.equal(fieldEffort(firstTurn(req).fields), effort);
+    assert.ok(firstTurn(req, false).text.includes(`<thinking_effort>${effort}</thinking_effort>`));
+  }
+  assert.equal(firstTurn(request(opus)).fields, undefined);
+  assert.equal(firstTurn(request(opus, { thinking: { type: "enabled", budget_tokens: 1234 } })).fields, undefined);
+  assert.match(firstTurn(request("claude-opus-5", { thinking: adaptive })).text, /<thinking_effort>high</);
+});

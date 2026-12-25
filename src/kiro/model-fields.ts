@@ -16,6 +16,15 @@
 // writes at the top of the prompt, as before.
 
 import { DEFAULT_EFFORT, type MessagesRequest, type ModelRequestFields } from "./types.ts";
+import { mapModel } from "./utils.ts";
+
+// Opus 5.5 lowered its Messages API default. Kiro's own default can differ.
+// Only supply a level when the client actually requests adaptive thinking.
+// https://platform.claude.com/docs/en/build-with-claude/effort
+export function adaptiveEffort(req: MessagesRequest): string {
+  return req.output_config?.effort ||
+    (mapModel(req.model) === "claude-opus-5.5" ? "medium" : DEFAULT_EFFORT);
+}
 
 export const MODEL_LIST_TTL_MS = 15 * 60_000;
 export const MODEL_LIST_RETRY_MS = 60_000;
@@ -86,7 +95,7 @@ export function modelRequestFields(
   if (adaptive && controls.thinkingTypes.includes("adaptive"))
     fields.thinking = { type: "adaptive" };
   // Adaptive thinking that names no effort runs at the Messages API's default.
-  const effort = req.output_config?.effort || (adaptive ? DEFAULT_EFFORT : undefined);
+  const effort = adaptive ? adaptiveEffort(req) : req.output_config?.effort;
   if (effort && controls.effortField && controls.effortLevels.includes(effort))
     fields[controls.effortField] = { effort };
   return Object.keys(fields).length > 0 ? fields : undefined;

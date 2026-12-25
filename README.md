@@ -48,12 +48,15 @@ to Kiro as request fields: `additionalModelRequestFields` on
 `ListAvailableModels` says which thinking types and effort levels each model
 takes, and Kiro answers anything else with 400, so the adapter reads each
 account's model list (cached for 15 minutes) and sends only what it lists.
-Adaptive thinking that names no effort is sent as `high`, the Messages API's
-default. What can't go as a field is written as a `<thinking_mode>` tag at the
-top of the prompt, as before: a level Kiro doesn't list for the model, a
-thinking budget (`thinking.type: "enabled"`), and any request made while the
-model list can't be read. The effort sent as a field appears as `effort` in
-`[route]` result logs.
+
+When adaptive thinking is enabled and the client omits the effort level,
+Opus 5.5 uses the [Messages API default](https://platform.claude.com/docs/en/build-with-claude/effort)
+of `medium`. Other models keep the adapter's `high` fallback. Explicit levels
+take precedence.
+
+The converter uses a thinking tag for unsupported adaptive effort levels,
+explicit thinking budgets, or an unreadable model list. The effort sent as a
+field appears as `effort` in `[route]` result logs.
 
 Signed thinking and redacted reasoning are replayed through Kiro's native
 `reasoningContent` field. When thinking display is `omitted`, the adapter saves
