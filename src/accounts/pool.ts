@@ -21,6 +21,7 @@ import {
 import { AccountCache } from "../kiro/account-cache.ts";
 import {
   addModels,
+  controlsForModel,
   fieldEffort,
   MODEL_LIST_MAX_PAGES,
   MODEL_LIST_RETRY_MS,
@@ -574,9 +575,16 @@ export class KiroAccountPool {
       modifiedRequest = this.handler.transformRequestBody(
         mappedRequest,
         runtimeCredentials,
-        (modelId) => models?.get(modelId),
+        (modelId) => controlsForModel(models, modelId),
       );
       effort = fieldEffort(modifiedRequest.additionalModelRequestFields);
+      if (!models && modifiedRequest.additionalModelRequestFields) {
+        routeLog("model-controls-fallback", {
+          accountId: account.id,
+          model: modifiedRequest.conversationState.currentMessage.userInputMessage.modelId,
+          effort,
+        });
+      }
       api = await this.selectModelApi(
         account,
         runtimeCredentials,
@@ -816,8 +824,8 @@ export class KiroAccountPool {
     }
   }
 
-  // What Kiro's model list says each model takes as request fields. Without
-  // a readable list no fields are sent, and the request is as it was before.
+  // Keep a failed read distinct from a valid list without usable fields.
+  // AccountCache retains the last complete list on refresh failure.
   private modelCatalog(
     account: AccountRecord,
     credentials: ProviderExtraConfig,
@@ -850,10 +858,13 @@ export class KiroAccountPool {
         );
         if (response.status !== 200)
           throw new Error(`ListAvailableModels returned HTTP ${response.status}`);
-        addModels(catalog, response.data?.models);
+        if (!Array.isArray(response.data?.models))
+          throw new Error("ListAvailableModels returned an invalid page");
+        addModels(catalog, response.data.models);
         nextToken = response.data?.nextToken || undefined;
         if (!nextToken) break;
       }
+      if (nextToken) throw new Error("ListAvailableModels exceeded the page limit");
       return catalog;
     });
   }

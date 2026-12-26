@@ -487,3 +487,58 @@ for (const route of ["create_response", "generate"]) {
       : body.reasoning.effort), ["medium", "xhigh"]);
   });
 }
+
+for (const route of ["create_response", "generate"]) {
+  test(`Opus 5.5 keeps its native reasoning field on a failed first catalog read on ${route}`, async (t) => {
+    const env = await harness(t, route === "generate" ? undefined : route,
+      sse({ type: "response.output_text.delta", delta: "Done." }, completed()), null);
+    const warnings: string[] = [];
+    t.mock.method(console, "warn", (line: string) => warnings.push(line));
+    const base = { ...maxEffort(), model: "claude-opus-5-5" };
+    for (const level of ["high", "medium", "low", "xhigh", "max", undefined]) {
+      const response = await post(env.baseUrl, { ...base, output_config: level ? { effort: level } : undefined });
+      assert.equal(response.status, 200);
+      await response.text();
+    }
+    const chats = env.requests.filter((r) => r.method === "POST");
+    assert.equal(chats.length, 6);
+    assert.equal(env.requests.filter((r) => r.url.startsWith("/ListAvailableModels")).length, 1);
+    assert.equal(warnings.length, 1);
+    for (const [i, { body }] of chats.entries()) {
+      const effort = ["high", "medium", "low", "xhigh", "max", "medium"][i];
+      if (route === "generate") {
+        assert.deepEqual(body.additionalModelRequestFields, { thinking: { type: "adaptive" }, output_config: { effort } });
+      } else {
+        assert.deepEqual(body.reasoning, { type: "adaptive", effort });
+      }
+      assert.doesNotMatch(JSON.stringify(body), /<thinking_(mode|effort)>/);
+    }
+  });
+}
+
+test("a successful list without Opus 5.5 controls still takes precedence", async (t) => {
+  const env = await harness(t, "create_response",
+    sse({ type: "response.output_text.delta", delta: "Done." }, completed()),
+    { models: [{ modelId: "claude-opus-5.5" }] });
+  const r = await post(env.baseUrl, { ...maxEffort(), model: "claude-opus-5-5" });
+  assert.equal(r.status, 200);
+  await r.text();
+  const [chat] = env.requests.filter((r) => r.method === "POST");
+  assert.equal(chat.body.reasoning, undefined);
+  assert.match(chat.body.input[0].content, /<thinking_effort>max<\/thinking_effort>/);
+});
+
+test("a malformed catalog page is a read failure and logs the selected fallback level", async (t) => {
+  const env = await harness(t, "create_response",
+    sse({ type: "response.output_text.delta", delta: "Done." }, completed()), { models: "invalid" });
+  const logs: string[] = [];
+  t.mock.method(console, "log", (line: string) => logs.push(line));
+  t.mock.method(console, "warn", () => {});
+  const r = await post(env.baseUrl, { ...maxEffort(), model: "claude-opus-5-5" });
+  assert.equal(r.status, 200);
+  await r.text();
+  const events = logs.filter((line) => line.startsWith("[route]") && line.includes('"event":"model-controls-fallback"'));
+  assert.equal(events.length, 1);
+  const { t: time, ...fields } = JSON.parse(events[0].slice("[route] ".length));
+  assert.deepEqual(fields, { event: "model-controls-fallback", accountId: 1, model: "claude-opus-5.5", effort: "max" });
+});

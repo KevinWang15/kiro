@@ -6,8 +6,9 @@
 // ListAvailableModels says what each model accepts
 // (additionalModelRequestFieldsSchema). Kiro checks a request against that
 // schema and answers 400 for a value outside it (xhigh on Opus 4.6, any field
-// on Sonnet 4.5), so the adapter sends only what the account's own model list
-// names. Seen on 2026-11-28: Fable 5.2 lists thinking type "adaptive" and
+// on Sonnet 4.5), so the account's model list takes precedence whenever available.
+// A failed first read is distinct from a list that omits the model.
+// Seen on 2026-11-28: Fable 5.2 lists thinking type "adaptive" and
 // output_config.effort low, medium, high, xhigh and max; with effort sent as
 // a field Kiro echoed it back, reasoned longer and metered more at max than
 // at low.
@@ -74,6 +75,26 @@ export interface ModelControls {
 
 /** Models by Kiro's id; one Kiro lists no fields for is absent. */
 export type ModelCatalog = Map<string, ModelControls>;
+
+/**
+ * A failed first lookup must not silently turn a supported effort into
+ * prompt text. Use the observed Opus 5.5 schema only while the catalog is
+ * unavailable. A successful list (even one omitting a model or level) and
+ * the last good list for this sign-in always win. Never reuse another
+ * account's catalog or infer support from a model family name.
+ */
+export function controlsForModel(
+  catalog: ModelCatalog | undefined,
+  modelId: string,
+): ModelControls | undefined {
+  if (catalog) return catalog.get(modelId);
+  if (modelId !== "claude-opus-5.5") return undefined;
+  return {
+    thinkingTypes: ["adaptive"],
+    effortField: "output_config",
+    effortLevels: [...OPUS_LEVELS],
+  };
+}
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value)

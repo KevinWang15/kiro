@@ -4,6 +4,7 @@ import { convertRequest } from "../src/kiro/converter.ts";
 import { toCreateResponseRequest } from "../src/kiro/create-response.ts";
 import {
   addModels,
+  controlsForModel,
   applyTurnEffort,
   fieldEffort,
   modelRequestFields,
@@ -200,4 +201,22 @@ test("only opted-in structured Opus 5.5 system messages can override effort", ()
   assert.equal(applyTurnEffort(req, perTurn).output_config?.effort, "high");
   req.messages[1] = { ...systemLevel("max"), role: "user" };
   assert.equal(applyTurnEffort(req, perTurn).output_config?.effort, "high");
+});
+
+test("offline Opus controls follow its observed schema and only apply to a missing catalog", () => {
+  const opus = "claude-opus-5.5";
+  const fallback = controlsForModel(undefined, opus);
+  assert.deepEqual(fallback, catalog.get(opus));
+  assert.equal(controlsForModel(new Map(), opus), undefined);
+  const limited = { ...fallback, effortLevels: ["medium"] };
+  assert.equal(controlsForModel(new Map([[opus, limited]]), opus), limited);
+  for (const id of ["claude-opus-4.6", "claude-opus-5.5-other", "other"]) {
+    assert.equal(controlsForModel(undefined, id), undefined);
+  }
+  assert.equal(modelRequestFields(request(opus), fallback), undefined);
+  assert.equal(modelRequestFields(request(opus, { thinking: { type: "disabled", budget_tokens: 0 } }), fallback), undefined);
+  const high = request(opus, { thinking: adaptive, output_config: { effort: "high" } });
+  assert.equal(fieldEffort(modelRequestFields(high, limited)), undefined);
+  assert.deepEqual(modelRequestFields({ ...high, output_config: { effort: "unknown" } }, fallback),
+    { thinking: { type: "adaptive" } });
 });
