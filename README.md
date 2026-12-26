@@ -137,9 +137,18 @@ A context percentage alone cannot identify the true split or billing details.
 The cache simulator looks for a matching prefix just before dispatch.
 A slow answer cannot retroactively expire a hit. Each attempt keeps its
 own snapshot. After a successful reply the simulator saves the measured
-or inferred context for up to five minutes. A prior total at least as large
-as the new context is ignored when estimating the split. These rules
-model a possible cache and do not measure provider cache hits.
+or inferred context for up to five minutes. When the context shrinks,
+the previous total can no longer be used to estimate new output.
+
+For Opus 5.5 requests with a five-minute cache marker on the final content
+block or on the request, the simulator also keeps the cacheable input size.
+It matches the conversation, system prompt, model, tools and message prefix.
+The previous output is excluded from the simulated read, even when the next
+context is smaller. The estimate counts the remaining prompt as a write
+and treats prompts under [512 tokens](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)
+as uncached. These estimates describe Claude list pricing. Actual Kiro cache
+hits are unknown unless the provider supplies the breakdown, which always
+takes precedence.
 
 ### Checking whether the upstream sent counts
 

@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AppDatabase } from "../src/db.ts";
+import { SqliteCacheStore } from "../src/kiro/sqlite-cache.ts";
 import { UsageRepository } from "../src/usage/repository.ts";
 import { CacheSimulator, InMemoryCacheStore, MockClock } from "../src/kiro/cache-simulation.ts";
 import Handler, { KiroTruncatedError } from "../src/kiro/handler.ts";
@@ -443,3 +444,95 @@ for (const stream of [false, true]) {
       Number(headers["x-usage-input-tokens"]) + prefixTotal, 40561);
   });
 }
+
+const cacheEnd = (text: string) => [{ type: "text", text, cache_control: { type: "ephemeral" } }];
+const cachePrompt: MessagesRequest = {
+  ...sessionRequest, messages: [{ role: "user", content: cacheEnd("first") }],
+};
+const nextPrompt: MessagesRequest = {
+  ...sessionRequest, messages: [
+    ...cachePrompt.messages, { role: "assistant", content: "answer" },
+    { role: "user", content: cacheEnd("next") },
+  ],
+};
+async function cachedReply(handler: Handler, req: MessagesRequest, total: number, out = "word") {
+  const response = await handler.transformResponseBody(200, Buffer.concat([
+    frame("assistantResponseEvent", { content: out }),
+    frame("contextUsageEvent", { contextUsagePercentage: total / 10000 }), charge,
+  ]), req, convertRequest(req));
+  assert.equal(response.headers?.["x-kiro-token-source"], "context");
+  const u = response.body["usage"] as Record<string, number>;
+  assert.equal(Object.values(u).reduce((a, b) => a + b, 0), total);
+  assert.ok(Object.values(u).every(n => Number.isSafeInteger(n) && n >= 0));
+  return u;
+}
+
+test("explicit full-prompt caching reuses input even if a long answer leaves the context", async () => {
+  const handler = new Handler();
+  const first = await cachedReply(handler, cachePrompt, 5000, "long answer ".repeat(500));
+  const previousInput = 5000 - first.output_tokens;
+  assert.equal(first.cache_creation_input_tokens, previousInput);
+  assert.equal(first.cache_read_input_tokens, 0);
+  const next = await cachedReply(handler, nextPrompt, 4990);
+  assert.equal(next.cache_read_input_tokens, previousInput);
+  assert.equal(next.cache_creation_input_tokens, 4990 - previousInput - next.output_tokens);
+  assert.equal(next.input_tokens, 0);
+});
+
+test("full-prompt cache respects tools, model, prefix, TTL and minimum size", async () => {
+  const clock = new MockClock(0);
+  const handler = new Handler(new CacheSimulator(new InMemoryCacheStore(clock)));
+  const small = await cachedReply(handler, cachePrompt, 511);
+  assert.equal(small.input_tokens, 511 - small.output_tokens);
+  assert.equal(small.cache_creation_input_tokens, 0);
+  assert.equal((await cachedReply(handler, nextPrompt, 3200)).cache_read_input_tokens, 0);
+  await cachedReply(handler, cachePrompt, 2200);
+  const tools = [{ name: "Read", description: "Read a file", input_schema: { type: "object" } }];
+  const withTool = await cachedReply(handler, { ...nextPrompt, tools }, 3300);
+  assert.equal(withTool.cache_read_input_tokens, 0);
+  assert.equal((await cachedReply(handler, { ...nextPrompt, system: "other" }, 3300)).cache_read_input_tokens, 0);
+  assert.equal((await cachedReply(handler, { ...nextPrompt, metadata: undefined }, 3300)).cache_read_input_tokens, 0);
+  assert.equal((await cachedReply(handler, { ...nextPrompt, messages: [{ role: "user", content: cacheEnd("edited") }] }, 3500)).cache_read_input_tokens, 0);
+  assert.equal((await cachedReply(handler, { ...nextPrompt, model: "claude-opus-4-6" }, 3400)).cache_read_input_tokens, 0);
+  clock.advance(300001);
+  assert.equal((await cachedReply(handler, nextPrompt, 3300)).cache_read_input_tokens, 0);
+});
+
+test("provider counts are authoritative even for explicitly cached Opus prompts", async () => {
+  const handler = new Handler();
+  await cachedReply(handler, cachePrompt, 2200);
+  const response = await handler.transformResponseBody(200,
+    Buffer.concat([message, context, meta(counters), charge]), nextPrompt, convertRequest(nextPrompt));
+  assert.equal(response.headers?.["x-kiro-token-source"], "provider");
+  assert.deepEqual(response.body["usage"], expected);
+});
+
+test("automatic caching bounds repeated reads by the input and expires them before dispatch", async () => {
+  const clock = new MockClock(0);
+  const handler = new Handler(new CacheSimulator(new InMemoryCacheStore(clock)));
+  const automatic = { ...sessionRequest, cache_control: { type: "ephemeral", ttl: "5m" } };
+  const first = await cachedReply(handler, automatic, 3500);
+  const repeat = await cachedReply(handler, automatic, 3300);
+  assert.ok(first.cache_creation_input_tokens > 3300);
+  assert.equal(repeat.cache_read_input_tokens, 3300 - repeat.output_tokens);
+  assert.equal(repeat.cache_creation_input_tokens, 0);
+  clock.advance(300001);
+  const cold = await cachedReply(handler, automatic, 3300);
+  assert.equal(cold.cache_read_input_tokens, 0);
+  assert.equal(cold.cache_creation_input_tokens, 3300 - cold.output_tokens);
+});
+
+test("cached inputs survive a database-backed handler change without storing message content", async () => {
+  const db = new AppDatabase(":memory:");
+  try {
+    const create = () => new Handler(new CacheSimulator(new SqliteCacheStore(db)));
+    const first = await cachedReply(create(), cachePrompt, 2200);
+    const second = await cachedReply(create(), nextPrompt, 3400);
+    assert.equal(second.cache_read_input_tokens, first.cache_creation_input_tokens);
+    const keys = db.connection.prepare("SELECT key FROM cache_entries").all();
+    assert.ok(keys.length > 0);
+    assert.doesNotMatch(JSON.stringify(keys), /first|next/);
+  } finally {
+    db.close();
+  }
+});

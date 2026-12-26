@@ -26,11 +26,12 @@ import {
 import {
   CacheSimulator,
   type CacheSnapshot,
+  promptCacheSplit,
   InMemoryCacheStore,
   SystemClock,
 } from "./cache-simulation.ts";
 import { sseEventToString, StreamContext } from "./stream.ts";
-import { getConversationId } from "./utils.ts";
+import { getConversationId, mapModel } from "./utils.ts";
 import {
   InMemoryReasoningReplayStore,
   type ReasoningReplayStore,
@@ -540,10 +541,15 @@ export default class KiroApiProviderHandler {
   }
 
   beginUsage(request: MessagesRequest): Promise<CacheSnapshot> {
+    const content = request.messages.at(-1)?.content;
+    const marker = (Array.isArray(content) && content.at(-1)?.cache_control) || request.cache_control;
+    const cachePrompt = marker?.type === "ephemeral" && (!marker.ttl || marker.ttl === "5m")
+      && mapModel(request.model) === "claude-opus-5.5";
     return this.cacheSimulator.begin(
       request.system,
       request.messages,
       getConversationId(request.metadata),
+      cachePrompt ? request : undefined,
     );
   }
 
@@ -647,7 +653,6 @@ export default class KiroApiProviderHandler {
       : contextTotalTokens ?? 0;
     const basis = snapshot ?? await this.beginUsage(requestBody);
     const prevTotalContextTokens = basis.prefixTokens;
-    await this.cacheSimulator.finish(basis, totalContextTokens);
 
     let cacheCreationInputTokens: number;
     let cacheReadInputTokens: number;
@@ -760,6 +765,13 @@ export default class KiroApiProviderHandler {
       }
     }
 
+    if (source === "context" && basis.cachedInput !== undefined) {
+      ({ inputTokens, cacheReadInputTokens, cacheCreationInputTokens } =
+        promptCacheSplit(totalContextTokens - outputTokens, basis.cachedInput));
+    }
+    await this.cacheSimulator.finish(
+      basis, totalContextTokens, cacheReadInputTokens + cacheCreationInputTokens,
+    );
     const tokens: UsageTokens = {
       input_tokens: inputTokens,
       output_tokens: outputTokens,

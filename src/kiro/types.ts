@@ -16,6 +16,7 @@ export interface AnthropicMessage {
 }
 
 export interface ContentBlock {
+  cache_control?: { type: string; ttl?: string };
   type: string;
   text?: string;
   thinking?: string;
@@ -103,6 +104,7 @@ export interface Metadata {
 }
 
 export interface MessagesRequest {
+  cache_control?: { type: string; ttl?: string };
   model: string;
   max_tokens?: number;
   messages: AnthropicMessage[];
