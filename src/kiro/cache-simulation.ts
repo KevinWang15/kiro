@@ -158,6 +158,7 @@ export interface CacheSnapshot {
   readonly prefixTokens: number;
   // Only present for a whole-prompt breakpoint. Zero means a cache miss.
   readonly cachedInput?: number;
+  readonly inputKey?: string;
 }
 
 // The last reply can disappear from the next context (for example, when
@@ -189,28 +190,31 @@ export class CacheSimulator {
     conversationId?: string,
     breakpoint?: Pick<MessagesRequest, "model" | "tools">,
   ): Promise<CacheSnapshot> {
-    // Separate this simulation from legacy context-only entries. The tools
-    // and model are also part of an explicit cacheable prompt.
-    const scope = breakpoint
-      ? stableStringify([conversationId ?? null, breakpoint.model, breakpoint.tools ?? []])
-      : conversationId;
-    const keys = computePrefixHashes(system, messages, scope).map(
-      (hash) => CACHE_KEY_PREFIX + (breakpoint ? "prompt:" : "") + hash,
+    // The context delta is still informative when a client moves its
+    // breakpoint. Only the prompt read needs the stricter model/tool match.
+    const keys = computePrefixHashes(system, messages, conversationId).map(
+      (hash) => CACHE_KEY_PREFIX + hash,
     );
     const fullKey = keys[messages.length];
     const candidates = keys.slice(1, messages.length).reverse();
-    const cached = breakpoint ? { cachedInput: 0 } : {};
+    const scope = breakpoint && crypto.createHash("sha256")
+      .update(stableStringify([breakpoint.model, breakpoint.tools ?? []]))
+      .digest("hex");
+    const inputs = scope ? [fullKey, ...candidates].map(key => key + ":input:" + scope) : [];
+    const cached = scope ? { inputKey: inputs[0], cachedInput: 0 } : {};
     try {
-      const found = await this.store.getMany(breakpoint
-        ? [...candidates, ...keys.slice(1).map(key => key + ":input")]
-        : candidates);
-      if (breakpoint) cached.cachedInput = found.get(fullKey + ":input") ?? 0;
+      const found = await this.store.getMany([...candidates, ...inputs]);
+      for (const key of inputs) {
+        const value = found.get(key);
+        if (value !== undefined && value > 0) {
+          cached.cachedInput = value;
+          break;
+        }
+      }
       for (const key of candidates) {
         const prefixTokens = found.get(key);
-        if (prefixTokens !== undefined && prefixTokens > 0) {
-          if (breakpoint && !cached.cachedInput) cached.cachedInput = found.get(key + ":input") ?? 0;
+        if (prefixTokens !== undefined && prefixTokens > 0)
           return { fullKey, prefixTokens, ...cached };
-        }
       }
     } catch (error) {
       console.warn("[CacheSimulator] Cache lookup failed:", error);
@@ -224,8 +228,8 @@ export class CacheSimulator {
     if (!(totalContextTokens > 0)) return;
     try {
       await this.store.set(snapshot.fullKey, totalContextTokens, this.ttlMs);
-      if (snapshot.cachedInput !== undefined)
-        await this.store.set(snapshot.fullKey + ":input", cacheableInput, this.ttlMs);
+      if (snapshot.inputKey)
+        await this.store.set(snapshot.inputKey, cacheableInput, this.ttlMs);
     } catch (error) {
       console.warn("[CacheSimulator] Failed to store cache hash:", error);
     }

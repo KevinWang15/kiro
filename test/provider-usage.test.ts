@@ -536,3 +536,19 @@ test("cached inputs survive a database-backed handler change without storing mes
     db.close();
   }
 });
+
+test("moving a cache marker changes the cache split without changing the output estimate", async () => {
+  const unmarked: MessagesRequest = {
+    ...nextPrompt, messages: [...nextPrompt.messages.slice(0, -1), { role: "user", content: "next" }],
+  };
+  for (const first of [sessionRequest, cachePrompt]) {
+    const marked = new Handler(), other = new Handler();
+    await cachedReply(marked, first, 1900);
+    await cachedReply(other, first, 1900);
+    const history = [...first.messages, { role: "assistant", content: "word" }];
+    const a = await cachedReply(marked, { ...nextPrompt, messages: [...history, nextPrompt.messages.at(-1)!] }, 4400);
+    const b = await cachedReply(other, { ...unmarked, messages: [...history, unmarked.messages.at(-1)!] }, 4400);
+    assert.equal(a.output_tokens, b.output_tokens);
+    assert.equal(a.cache_read_input_tokens > 0, first === cachePrompt);
+  }
+});
