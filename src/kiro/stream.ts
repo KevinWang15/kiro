@@ -297,7 +297,7 @@ export class StreamContext {
         stop_sequence: null,
         usage: {
           input_tokens: this.inputTokens,
-          output_tokens: 1,
+          output_tokens: 0,
         },
       },
     };

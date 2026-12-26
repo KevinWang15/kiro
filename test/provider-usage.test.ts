@@ -43,9 +43,10 @@ async function processReply(
   api:
     | "generateAssistantResponse"
     | "createResponse" = "generateAssistantResponse",
+  prompt: MessagesRequest = request,
 ) {
   const handler = new Handler();
-  const req = { ...request, stream };
+  const req = { ...prompt, stream };
   const modified = convertRequest(req);
   if (!stream) {
     const result = await handler.transformResponseBody(
@@ -72,12 +73,13 @@ async function processReply(
     },
     api,
   );
-  const last = body
+  const events = body
     .split("\n")
     .filter((s) => s.startsWith("data: "))
-    .map((s) => JSON.parse(s.slice(6)))
-    .find((e) => e.type === "message_delta");
-  return { usage: last.usage, headers: result.internalHeaders };
+    .map((s) => JSON.parse(s.slice(6)));
+  const initial = events.find((e) => e.type === "message_start").message.usage;
+  const last = events.find((e) => e.type === "message_delta");
+  return { initial, usage: last.usage, headers: result.internalHeaders };
 }
 
 for (const stream of [false, true]) {
@@ -551,4 +553,31 @@ test("moving a cache marker changes the cache split without changing the output 
     assert.equal(a.output_tokens, b.output_tokens);
     assert.equal(a.cache_read_input_tokens > 0, first === cachePrompt);
   }
+});
+
+test("streaming never bills the provisional prompt again for provider cache hits", async () => {
+  const data = Buffer.concat([message, meta(counters), charge]);
+  const { initial, usage } = await processReply(data, true);
+  // Claude Code keeps the opening input count when the final count is zero.
+  assert.equal(usage.input_tokens || initial.input_tokens, 0);
+  assert.deepEqual(usage, expected);
+});
+
+test("fully cached Responses report the same usage in SSE and JSON", async () => {
+  const data = Buffer.from("data: " + JSON.stringify({
+    type: "response.completed",
+    response: { usage: {
+      "kiro:context_usage_percentage": 0.21,
+      "kiro:credits": { value: 0.1 },
+    } },
+  }) + "\n\n");
+  const reply = await processReply(data, true, "createResponse", cachePrompt);
+  const json = await processReply(data, false, "createResponse", cachePrompt);
+  assert.equal(reply.headers["x-kiro-token-source"], "context");
+  assert.equal(reply.usage.input_tokens, 0);
+  assert.ok(reply.usage.cache_creation_input_tokens > 0);
+  assert.equal(reply.initial.input_tokens, 0);
+  assert.equal(reply.initial.output_tokens, 0);
+  assert.deepEqual(reply.usage, json.usage);
+  assert.equal(reply.headers["x-cost-usd"], json.headers["x-cost-usd"]);
 });

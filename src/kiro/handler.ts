@@ -817,10 +817,10 @@ export default class KiroApiProviderHandler {
     };
   }
 
-  private createStreamContext(request: MessagesRequest, inputTokens: number): StreamContext {
+  private createStreamContext(request: MessagesRequest): StreamContext {
     return new StreamContext(
       request.model,
-      inputTokens,
+      0,
       isThinkingEnabled(request.thinking),
       resolveThinkingDisplay(request.model, request.thinking),
       (signature, thinking) => this.reasoningReplay.set(signature, thinking),
@@ -884,7 +884,7 @@ export default class KiroApiProviderHandler {
   ): ContentBlock[] {
     // Assemble JSON with the SSE state machine so each reasoning block keeps
     // its own signature and position relative to text and tools.
-    const ctx = this.createStreamContext(request, 0);
+    const ctx = this.createStreamContext(request);
     const content: ContentBlock[] = [];
     const toolJson = new Map<number, string>();
     const collect = (events: SseEvent[]) => {
@@ -932,12 +932,10 @@ export default class KiroApiProviderHandler {
     snapshot ??= await this.beginUsage(requestBody);
     const usageLog = UsageLog.start(api, true);
     const decoder = createEventDecoder(api, usageLog);
-    const estimatedInputTokens = estimateInputTokens(
-      requestBody.system,
-      requestBody.messages,
-      requestBody.tools,
-    );
-    const ctx = this.createStreamContext(requestBody, estimatedInputTokens);
+    // A fully cached prompt can have zero uncached input. Claude Code keeps
+    // the opening input count in that case, so a provisional prompt estimate
+    // would be counted twice. Publish usage only once it is known at message_delta.
+    const ctx = this.createStreamContext(requestBody);
     const events: KiroEvent[] = [];
     let lastWriteAt = Date.now();
 
